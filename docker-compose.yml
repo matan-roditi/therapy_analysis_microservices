@@ -23,6 +23,15 @@ services:
       MINIO_ROOT_PASSWORD: admin11223
     volumes:
       - minio-data:/data
+    
+  upload_service:
+    build: ./upload_service
+    ports:
+      - "8000:8000"
+    # Waits for RabbitMQ and MinIO to be ready before starting
+    depends_on:
+      - rabbitmq
+      - minio
 
 volumes:
   minio-data:
