@@ -1,6 +1,42 @@
+import io
+import os
+from uuid import uuid4
 from fastapi import FastAPI, UploadFile, File, HTTPException
+import logging
+from minio import Minio
+from minio.error import S3Error
+
+# --- Logging setup ---
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s - %(message)s",
+)
+
+logger = logging.getLogger("upload_service")
 
 app = FastAPI()
+
+# --- minio client setup ---
+
+minio_client = Minio(
+    os.getenv("MINIO_ENDPOINT", "minio:9000"),
+    access_key=os.getenv("MINIO_ACCESS_KEY", "admin"),
+    secret_key=os.getenv("MINIO_SECRET_KEY", "admin11223"),
+    secure=False,  # we're using HTTP, not HTTPS, in local dev
+)
+
+VIDEOS_BUCKET = os.getenv("MINIO_BUCKET_VIDEOS", "videos")
+
+
+def ensure_bucket_exists() -> None:
+    """
+    Make sure the target bucket exists in MinIO.
+    If not, create it.
+    """
+    found = minio_client.bucket_exists(VIDEOS_BUCKET)
+    if not found:
+        minio_client.make_bucket(VIDEOS_BUCKET)
 
 
 @app.get("/health")
@@ -8,17 +44,48 @@ def health():
     return {"status": "ok"}
 
 
+@app.on_event("startup")
+def on_startup() -> None:
+    ensure_bucket_exists()
+
+
 @app.post("/upload")
 async def upload_video(file: UploadFile = File(...)):
     if not file.content_type or not file.content_type.startswith("video/"):
         raise HTTPException(status_code=400, detail="File must be a video")
-
+    # Generate a unique session ID and object name
+    session_id = str(uuid4())
+    object_name = f"{session_id}_{file.filename}"
+    # read file data into memory
     data = await file.read()
     file_size = len(data)
+    data_stream = io.BytesIO(data)
+
+    try:
+        minio_client.put_object(
+            bucket_name=VIDEOS_BUCKET,
+            object_name=object_name,
+            data=data_stream,
+            length=file_size,
+            content_type=file.content_type,
+        )
+        logger.info(
+            f"Uploaded to MinIO: bucket={VIDEOS_BUCKET}, object_name={object_name}, "
+            f"session_id={session_id}"
+        )
+    except S3Error as e:
+        logger.error(
+            f"Error uploading to MinIO for session_id={session_id}, "
+            f"filename={file.filename}: {e}"
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Error uploading to storage",
+        )
 
     return {
         "filename": file.filename,
         "content_type": file.content_type,
         "size_bytes": file_size,
-        "message": "Video received successfully (not saved yet)",
+        "message": "Video uploaded successfully",
     }
