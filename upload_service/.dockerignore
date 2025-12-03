@@ -1,0 +1,28 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+venv/
+.env/
+.venv/
+
+# Git
+.git/
+.gitignore
+
+# Editor / IDE
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# Docker stuff
+Dockerfile
+docker-compose.yml
+
+# OS files
+.DS_Store
+Thumbs.db

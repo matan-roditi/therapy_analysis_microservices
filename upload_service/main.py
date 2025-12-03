@@ -126,7 +126,7 @@ async def upload_video(file: UploadFile = File(...)):
             status_code=500,
             detail="Error uploading to storage",
         )
-    
+   
     event = {
         "event_type": "video_uploaded",
         "session_id": session_id,
