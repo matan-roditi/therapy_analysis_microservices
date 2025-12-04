@@ -33,5 +33,17 @@ services:
       - rabbitmq
       - minio
 
+  audio_service:
+    build: ./audio_service
+    depends_on:
+      - rabbitmq
+      - minio
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+      RABBITMQ_QUEUE: video_uploaded
+
 volumes:
   minio-data:
