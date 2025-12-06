@@ -1,9 +1,9 @@
 import os
-import json 
-import logging  
-from minio import Minio 
+import json
+import logging
+from minio import Minio
 from minio.error import S3Error
-import pika 
+import pika
 import subprocess
 import tempfile
 from pathlib import Path
@@ -56,7 +56,7 @@ def extract_audio_to_mp3(input_video_path: str, output_mp3_path: str) -> None:
     """
     cmd = [
         "ffmpeg",
-        "-y", 
+        "-y",
         "-i",
         input_video_path,
         "-vn",
