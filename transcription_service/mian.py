@@ -1,6 +1,6 @@
 import os
 import logging
-
+from minio import Minio
 import pika
 
 # --- Logging setup ---
@@ -14,6 +14,24 @@ RABBITMQ_USER = os.getenv("RABBITMQ_USER", "guest")
 RABBITMQ_PASSWORD = os.getenv("RABBITMQ_PASSWORD", "guest")
 
 AUDIO_READY_QUEUE = os.getenv("AUDIO_READY_QUEUE", "audio_ready")
+
+# --- MinIO config ---
+MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "minio:9000")
+MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "admin")
+MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "admin11223")
+MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() == "true"
+
+
+def get_minio_client() -> Minio:
+    """
+    Create and return a MinIO client.
+    """
+    return Minio(
+        MINIO_ENDPOINT,
+        access_key=MINIO_ACCESS_KEY,
+        secret_key=MINIO_SECRET_KEY,
+        secure=MINIO_SECURE,
+    )
 
 
 def main():
