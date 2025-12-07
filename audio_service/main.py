@@ -25,6 +25,7 @@ RABBITMQ_PORT = int(os.getenv("RABBITMQ_PORT", "5672"))
 RABBITMQ_USER = os.getenv("RABBITMQ_USER", "guest")
 RABBITMQ_PASSWORD = os.getenv("RABBITMQ_PASSWORD", "guest")
 RABBITMQ_QUEUE = os.getenv("RABBITMQ_QUEUE", "video_uploaded")
+AUDIO_READY_QUEUE = os.getenv("AUDIO_READY_QUEUE", "audio_ready")
 
 # --- MinIO config ---
 MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "minio:9000")
@@ -48,6 +49,51 @@ def ensure_bucket(bucket_name: str) -> None:
     if not minio_client.bucket_exists(bucket_name):
         logger.info("Bucket '%s' not found. Creating it.", bucket_name)
         minio_client.make_bucket(bucket_name)
+
+
+def publish_audio_ready_event(
+    audio_bucket: str,
+    audio_object_name: str,
+    session_id: str | None,
+) -> None:
+    credentials = pika.PlainCredentials(RABBITMQ_USER, RABBITMQ_PASSWORD)
+    params = pika.ConnectionParameters(
+        host=RABBITMQ_HOST,
+        port=RABBITMQ_PORT,
+        credentials=credentials,
+    )
+
+    connection = pika.BlockingConnection(params)
+    channel = connection.channel()
+
+    # Make sure the queue exists (idempotent)
+    channel.queue_declare(queue=AUDIO_READY_QUEUE, durable=True)
+
+    event = {
+        "event_type": "audio_ready",
+        "session_id": session_id,
+        "bucket": audio_bucket,
+        "object_name": audio_object_name,
+    }
+
+    body = json.dumps(event).encode("utf-8")
+
+    channel.basic_publish(
+        exchange="",
+        routing_key=AUDIO_READY_QUEUE,
+        body=body,
+        properties=pika.BasicProperties(
+            delivery_mode=2,  # persistent
+        ),
+    )
+
+    logger.info(
+        "Published audio_ready event to queue=%s | payload=%s",
+        AUDIO_READY_QUEUE,
+        event,
+    )
+
+    connection.close()
 
 
 def extract_audio_to_mp3(input_video_path: str, output_mp3_path: str) -> None:
@@ -162,6 +208,13 @@ def process_video_message(message: Dict[str, Any]) -> None:
         session_id,
         MINIO_AUDIO_BUCKET,
         audio_object_name,
+    )
+
+    # Publish event for transcription_service
+    publish_audio_ready_event(
+        audio_bucket=MINIO_AUDIO_BUCKET,
+        audio_object_name=audio_object_name,
+        session_id=session_id,
     )
 
 
