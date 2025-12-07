@@ -5,6 +5,7 @@ from minio import Minio
 import pika
 import requests
 import json
+import time
 
 # --- Logging setup ---
 logging.basicConfig(level=logging.INFO)
@@ -90,6 +91,71 @@ def assemblyai_upload_file(file_path: str) -> str:
     return upload_url
 
 
+def assemblyai_start_transcription(audio_url: str) -> str:
+    """
+    Start a transcription job at AssemblyAI with speaker diarization enabled.
+    Returns the transcript ID.
+    """
+    headers = {
+        "authorization": ASSEMBLYAI_API_KEY,
+        "content-type": "application/json",
+    }
+
+    payload = {
+        "audio_url": audio_url,
+        "speaker_labels": True,  # <-- enables diarization!
+    }
+
+    logger.info("Starting AssemblyAI transcription with speaker diarization")
+    response = requests.post(
+        ASSEMBLYAI_TRANSCRIPT_URL,
+        headers=headers,
+        json=payload,
+    )
+    response.raise_for_status()
+
+    transcript_id = response.json()["id"]
+    logger.info(f"AssemblyAI transcription started. ID: {transcript_id}")
+    return transcript_id
+
+
+def assemblyai_wait_for_transcript(
+    transcript_id: str,
+    poll_interval: int = 5,
+    timeout: int = 600,
+) -> dict:
+    """
+    Poll AssemblyAI until transcription completes or timeout is reached.
+    Returns the full JSON transcript result.
+    Raises TimeoutError if it takes too long.
+    """
+    headers = {"authorization": ASSEMBLYAI_API_KEY}
+    status_url = f"{ASSEMBLYAI_TRANSCRIPT_URL}/{transcript_id}"
+
+    deadline = time.time() + timeout
+
+    while time.time() < deadline:
+        response = requests.get(status_url, headers=headers)
+        response.raise_for_status()
+        data = response.json()
+
+        status = data.get("status")
+        logger.info(f"Transcription status: {status}")
+
+        if status == "completed":
+            logger.info("Transcription done.")
+            return data
+
+        if status == "error":
+            raise RuntimeError(f"AssemblyAI error: {data.get('error')}")
+
+        time.sleep(poll_interval)
+
+    raise TimeoutError(
+        f"Timed out waiting for transcription {transcript_id} after {timeout} seconds"
+    )
+
+
 def main():
     # Create connection to RabbitMQ
     credentials = pika.PlainCredentials(RABBITMQ_USER, RABBITMQ_PASSWORD)
@@ -123,9 +189,23 @@ def main():
         upload_url = assemblyai_upload_file(local_path)
         logger.info(f"Uploaded audio to AssemblyAI. upload_url={upload_url}")
 
-        ch.basic_ack(delivery_tag=method.delivery_tag)
+        transcript_id = assemblyai_start_transcription(upload_url)
+        logger.info(f"Transcription started. ID={transcript_id}")
 
-    # Start consuming messages
+        transcript_data = assemblyai_wait_for_transcript(transcript_id)
+
+        text = transcript_data.get("text")
+        logger.info(f"Transcription text: {text}")
+
+        utterances = transcript_data.get("utterances")
+        if utterances:
+            for utt in utterances:
+                speaker = utt.get("speaker")
+                segment = utt.get("text")
+                logger.info(f"[Speaker {speaker}] {segment}")
+
+        ch.basic_ack(delivery_tag=method.delivery_tag)
+               
     channel.basic_consume(
         queue=AUDIO_READY_QUEUE,
         on_message_callback=on_audio_ready,
