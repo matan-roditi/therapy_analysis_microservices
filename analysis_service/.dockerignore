@@ -1,0 +1,22 @@
+# Bytecode and cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual environments
+env/
+venv/
+.venv/
+
+# IDE / editor 
+.idea/
+.vscode/
+
+# Git
+.git
+.gitignore
+
+# Logs
+*.log
+

@@ -70,5 +70,50 @@ services:
 
       ASSEMBLYAI_API_KEY: ${ASSEMBLYAI_API_KEY}
 
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: therapy
+      POSTGRES_PASSWORD: therapy_password
+      POSTGRES_DB: therapy_analysis
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  analysis_service:
+    build: ./analysis_service
+    depends_on:
+      - rabbitmq
+      - redis
+      - postgres
+    restart: on-failure
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+      TRANSCRIPT_READY_QUEUE: transcript_ready
+
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: therapy_analysis
+      POSTGRES_USER: therapy
+      POSTGRES_PASSWORD: therapy_password
+
+      LLM_API_URL: https://api.openai.com/v1/chat/completions
+      LLM_API_KEY: ${LLM_API_KEY}
+      LLM_MODEL: gpt-4o-mini
+
 volumes:
   minio-data:
+  postgres-data:
