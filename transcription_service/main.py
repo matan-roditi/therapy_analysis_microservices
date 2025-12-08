@@ -18,6 +18,7 @@ RABBITMQ_USER = os.getenv("RABBITMQ_USER", "guest")
 RABBITMQ_PASSWORD = os.getenv("RABBITMQ_PASSWORD", "guest")
 
 AUDIO_READY_QUEUE = os.getenv("AUDIO_READY_QUEUE", "audio_ready")
+TRANSCRIPT_READY_QUEUE = os.getenv("TRANSCRIPT_READY_QUEUE", "transcript_ready")
 
 # --- AssemblyAI config ---
 ASSEMBLYAI_API_KEY = os.getenv("ASSEMBLYAI_API_KEY", "")
@@ -156,6 +157,60 @@ def assemblyai_wait_for_transcript(
     )
 
 
+def publish_transcript_ready_event(
+    session_id: str | None,
+    transcript_id: str,
+    utterances: list[dict],
+) -> None:
+    """
+    Publish an event to RabbitMQ indicating that a transcript is ready
+    for further analysis.
+    """
+    credentials = pika.PlainCredentials(RABBITMQ_USER, RABBITMQ_PASSWORD)
+    parameters = pika.ConnectionParameters(
+        host=RABBITMQ_HOST,
+        port=RABBITMQ_PORT,
+        credentials=credentials,
+    )
+
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    # Ensure the queue exists
+    channel.queue_declare(queue=TRANSCRIPT_READY_QUEUE, durable=True)
+
+    event = {
+        "event_type": "transcript_ready",
+        "session_id": session_id,
+        "transcript_id": transcript_id,
+        "utterances": [
+            {
+                "speaker": utt.get("speaker"),
+                "text": utt.get("text"),
+                "start": utt.get("start"),
+                "end": utt.get("end"),
+            }
+            for utt in (utterances or [])
+        ],
+    }
+
+    body = json.dumps(event).encode("utf-8")
+
+    channel.basic_publish(
+        exchange="",
+        routing_key=TRANSCRIPT_READY_QUEUE,
+        body=body,
+        properties=pika.BasicProperties(delivery_mode=2),
+    )
+
+    logger.info(
+        "Published transcript_ready event to queue=%s | payload=%s",
+        TRANSCRIPT_READY_QUEUE,
+        event,
+    )
+
+    connection.close()
+
+
 def main():
     # Create connection to RabbitMQ
     credentials = pika.PlainCredentials(RABBITMQ_USER, RABBITMQ_PASSWORD)
@@ -173,7 +228,6 @@ def main():
     logger.info(f"Connected to RabbitMQ at {RABBITMQ_HOST}:{RABBITMQ_PORT}")
     logger.info(f"Waiting for messages on queue '{AUDIO_READY_QUEUE}'...")
 
-    # Define the callback function for messages
     def on_audio_ready(ch, method, properties, body: bytes):
         text = body.decode("utf-8", errors="replace")
         logger.info(f"Received message: {text}")
@@ -182,6 +236,8 @@ def main():
 
         bucket = payload["bucket"]
         object_name = payload["object_name"]
+        session_id = payload.get("session_id")
+
         logger.info(f"Processing audio: bucket={bucket}, object_name={object_name}")
         local_path = download_audio_from_minio(bucket, object_name)
         logger.info(f"Downloaded audio to: {local_path}")
@@ -194,18 +250,26 @@ def main():
 
         transcript_data = assemblyai_wait_for_transcript(transcript_id)
 
-        text = transcript_data.get("text")
-        logger.info(f"Transcription text: {text}")
+        full_text = transcript_data.get("text")
+        logger.info(f"Transcription text: {full_text}")
 
-        utterances = transcript_data.get("utterances")
-        if utterances:
-            for utt in utterances:
-                speaker = utt.get("speaker")
-                segment = utt.get("text")
-                logger.info(f"[Speaker {speaker}] {segment}")
+        utterances = transcript_data.get("utterances") or []
+        for utt in utterances:
+            speaker = utt.get("speaker")
+            segment = utt.get("text")
+            logger.info(f"[Speaker {speaker}] {segment}")
+
+        try:
+            publish_transcript_ready_event(
+                session_id=session_id,
+                transcript_id=transcript_id,
+                utterances=utterances,
+            )
+        except Exception:
+            logger.exception("Failed to publish transcript_ready event")
 
         ch.basic_ack(delivery_tag=method.delivery_tag)
-               
+
     channel.basic_consume(
         queue=AUDIO_READY_QUEUE,
         on_message_callback=on_audio_ready,

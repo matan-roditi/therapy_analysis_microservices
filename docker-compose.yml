@@ -47,7 +47,6 @@ services:
       RABBITMQ_QUEUE: video_uploaded
       AUDIO_READY_QUEUE: audio_ready
 
-  # Consumes audio_ready and talks to AssemblyAI
   transcription_service:
     build: ./transcription_service
     depends_on:
@@ -62,6 +61,7 @@ services:
       RABBITMQ_USER: guest
       RABBITMQ_PASSWORD: guest
       AUDIO_READY_QUEUE: audio_ready
+      TRANSCRIPT_READY_QUEUE: transcript_ready
 
       MINIO_ENDPOINT: minio:9000
       MINIO_ACCESS_KEY: admin
