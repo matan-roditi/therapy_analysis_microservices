@@ -2,8 +2,11 @@ import os
 import logging
 import json
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, List
 import pika
+import redis
+import hashlib
+import requests
 
 # --- Logging setup ---
 logging.basicConfig(
@@ -35,6 +38,102 @@ POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "therapy_password")
 LLM_API_URL = os.getenv("LLM_API_URL", "")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 LLM_MODEL = os.getenv("LLM_MODEL", "gpt-4o-mini")
+
+
+def get_redis_client() -> redis.Redis:
+    return redis.Redis(
+        host=REDIS_HOST,
+        port=REDIS_PORT,
+        db=REDIS_DB,
+        decode_responses=True,
+    )
+
+
+def build_cache_key(session_id: str | None, utterances: List[Dict[str, Any]]) -> str:
+    payload = {
+        "session_id": session_id,
+        "utterances": utterances,
+    }
+    raw = json.dumps(payload, sort_keys=True)
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return f"analysis:{digest}"
+
+
+def call_llm_analysis(utterances: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Call the LLM API to analyze the conversation:
+    - decide which speaker is therapist/patient
+    - tag each sentence with a topic + emotion
+
+    Returns a Python dict parsed from the JSON response.
+    """
+    if not LLM_API_URL or not LLM_API_KEY:
+        raise RuntimeError("LLM_API_URL or LLM_API_KEY is not set")
+
+    # Compact list to send to model
+    utterances_for_model = [
+        {"speaker": u.get("speaker"), "text": u.get("text")}
+        for u in utterances
+    ]
+
+    system_prompt = (
+        "You are a clinical conversation analysis assistant. "
+        "You receive a list of utterances from a therapy session with speakers labeled like 'A' and 'B', or similar like 'Speaker 1' and 'Speaker 2'.\n"
+        "Your tasks:\n"
+        "1. Decide which speaker is the therapist and which is the patient.\n"
+        "2. For each utterance, assign:\n"
+        "   - topic: a short label (1–3 words) that captures the main subject of the utterance. "
+        "     Examples: 'mother', 'exams', 'relationship problems', 'work stress', 'self esteem'.\n"
+        "   - emotion: a short label (1–2 words) that captures the main emotional tone. "
+        "     Examples: 'happy', 'sad', 'anxious', 'angry', 'guilty', 'relieved', 'frustrated'.\n"
+        "You may choose any reasonable topic and emotion words yourself, as long as they are concise and meaningful.\n"
+        "Return ONLY valid JSON in this exact schema:\n"
+        "{\n"
+        '  \"therapist_speaker\": \"A or B\",\n'
+        '  \"patient_speaker\": \"A or B\",\n'
+        '  \"utterances\": [\n'
+        "    {\n"
+        '      \"speaker\": \"A or B\",\n'
+        '      \"role\": \"therapist\" or \"patient\",\n'
+        '      \"text\": \"the original utterance text\",\n'
+        '      \"topic\": \"short_topic_label\",\n'
+        '      \"emotion\": \"short_emotion_label\"\n'
+        "    }\n"
+        "  ]\n"
+        "}"
+    )
+
+    headers = {
+        "Authorization": f"Bearer {LLM_API_KEY}",
+        "Content-Type": "application/json",
+    }
+
+    body = {
+        "model": LLM_MODEL,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": json.dumps({"utterances": utterances_for_model}),
+            },
+        ],
+        "response_format": {"type": "json_object"},
+    }
+
+    logger.info("Calling LLM API for conversation analysis...")
+    resp = requests.post(LLM_API_URL, headers=headers, json=body, timeout=60)
+    resp.raise_for_status()
+    data = resp.json()
+
+    content = data["choices"][0]["message"]["content"]
+    analysis = json.loads(content)
+    logger.info(
+        "LLM analysis completed: therapist=%s, patient=%s, utterances=%d",
+        analysis.get("therapist_speaker"),
+        analysis.get("patient_speaker"),
+        len(analysis.get("utterances", [])),
+    )
+    return analysis
 
 
 def process_transcript_message(message: Dict[str, Any]) -> None:
