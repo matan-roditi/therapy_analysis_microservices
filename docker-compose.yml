@@ -110,9 +110,10 @@ services:
       POSTGRES_USER: therapy
       POSTGRES_PASSWORD: therapy_password
 
-      LLM_API_URL: https://api.openai.com/v1/chat/completions
-      LLM_API_KEY: ${LLM_API_KEY}
-      LLM_MODEL: gpt-4o-mini
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GEMINI_MODEL: gemini-2.5-flash
+      GEMINI_API_URL: ${GEMINI_API_URL}
+
 
 volumes:
   minio-data:

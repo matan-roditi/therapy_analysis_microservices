@@ -35,9 +35,9 @@ POSTGRES_USER = os.getenv("POSTGRES_USER", "therapy")
 POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "therapy_password")
 
 # --- LLM config ---
-LLM_API_URL = os.getenv("LLM_API_URL", "")
-LLM_API_KEY = os.getenv("LLM_API_KEY", "")
-LLM_MODEL = os.getenv("LLM_MODEL", "gpt-4o-mini")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_API_URL = os.getenv("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta/models")
 
 
 def get_redis_client() -> redis.Redis:
@@ -67,8 +67,8 @@ def call_llm_analysis(utterances: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     Returns a Python dict parsed from the JSON response.
     """
-    if not LLM_API_URL or not LLM_API_KEY:
-        raise RuntimeError("LLM_API_URL or LLM_API_KEY is not set")
+    if not GEMINI_API_URL or not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_URL or GEMINI_API_KEY is not set")
 
     # Compact list to send to model
     utterances_for_model = [
@@ -103,30 +103,41 @@ def call_llm_analysis(utterances: List[Dict[str, Any]]) -> Dict[str, Any]:
         "}"
     )
 
+    url = f"{GEMINI_API_URL.rstrip('/')}/{GEMINI_MODEL}:generateContent"
+
     headers = {
-        "Authorization": f"Bearer {LLM_API_KEY}",
         "Content-Type": "application/json",
+        "x-goog-api-key": GEMINI_API_KEY,
     }
 
+    # We send system instructions + user utterances as a single content
     body = {
-        "model": LLM_MODEL,
-        "messages": [
-            {"role": "system", "content": system_prompt},
+        "contents": [
             {
-                "role": "user",
-                "content": json.dumps({"utterances": utterances_for_model}),
-            },
-        ],
-        "response_format": {"type": "json_object"},
+                "parts": [
+                    {"text": system_prompt},
+                    {"text": json.dumps({"utterances": utterances_for_model})},
+                ]
+            }
+        ]
     }
 
-    logger.info("Calling LLM API for conversation analysis...")
-    resp = requests.post(LLM_API_URL, headers=headers, json=body, timeout=60)
+    logger.info("Calling Gemini LLM API for conversation analysis...")
+    resp = requests.post(url, headers=headers, json=body, timeout=60)
     resp.raise_for_status()
     data = resp.json()
 
-    content = data["choices"][0]["message"]["content"]
-    analysis = json.loads(content)
+    try:
+        candidates = data.get("candidates", [])
+        if not candidates:
+            raise ValueError("No candidates returned from Gemini API")
+
+        content_text = candidates[0]["content"]["parts"][0]["text"]
+        analysis = json.loads(content_text)
+    except Exception as e:
+        logger.error("Failed to parse JSON from Gemini response: %s", data)
+        raise RuntimeError(f"Error parsing Gemini response: {e}") from e
+
     logger.info(
         "LLM analysis completed: therapist=%s, patient=%s, utterances=%d",
         analysis.get("therapist_speaker"),
@@ -138,9 +149,7 @@ def call_llm_analysis(utterances: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def process_transcript_message(message: Dict[str, Any]) -> None:
     """
-    Baby-step version:
-    - Validate event type.
-    - Log basic info (session_id, transcript_id, number of utterances).
+    Uses Redis cache + LLM to analyze the transcript
     """
     event_type = message.get("event_type")
     if event_type != "transcript_ready":
@@ -158,13 +167,38 @@ def process_transcript_message(message: Dict[str, Any]) -> None:
         len(utterances),
     )
 
-    # For debugging, log the first few utterances (if any)
-    for idx, utt in enumerate(utterances[:3]):
+    # Build cache key and connect to Redis
+    r = get_redis_client()
+    cache_key = build_cache_key(session_id, utterances)
+
+    cached = r.get(cache_key)
+    if cached:
+        logger.info("Cache hit for key=%s, skipping LLM call.", cache_key)
+        analysis = json.loads(cached)
+    else:
+        logger.info("Cache miss for key=%s, calling LLM...", cache_key)
+        analysis = call_llm_analysis(utterances)
+        r.set(cache_key, json.dumps(analysis), ex=60 * 60 * 24)  # 24 hours
+        logger.info("Stored analysis in Redis under key=%s", cache_key)
+
+    # Log summary of the analysis
+    therapist = analysis.get("therapist_speaker")
+    patient = analysis.get("patient_speaker")
+    logger.info(
+        "Analysis summary: therapist_speaker=%s, patient_speaker=%s",
+        therapist,
+        patient,
+    )
+
+    analyzed_utterances = analysis.get("utterances", [])
+    for idx, u in enumerate(analyzed_utterances[:5]):
         logger.info(
-            "Utterance[%d]: speaker=%s | text=%s",
+            "Analyzed utterance[%d]: role=%s | topic=%s | emotion=%s | text=%s",
             idx,
-            utt.get("speaker"),
-            utt.get("text"),
+            u.get("role"),
+            u.get("topic"),
+            u.get("emotion"),
+            u.get("text"),
         )
 
 
@@ -209,7 +243,6 @@ def start_consumer() -> None:
     connection = pika.BlockingConnection(params)
     channel = connection.channel()
 
-    # Make sure the queue exists
     channel.queue_declare(queue=TRANSCRIPT_READY_QUEUE, durable=True)
 
     # Process one message at a time per consumer
@@ -232,7 +265,7 @@ def start_consumer() -> None:
 
 
 if __name__ == "__main__":
-    logger.info("Starting analysis_service consumer process (baby step).")
+    logger.info("Starting analysis_service consumer process (Redis + Gemini)")
     try:
         start_consumer()
     except Exception:
