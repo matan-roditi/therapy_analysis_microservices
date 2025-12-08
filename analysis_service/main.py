@@ -7,6 +7,8 @@ import pika
 import redis
 import hashlib
 import requests
+import psycopg2
+
 
 # --- Logging setup ---
 logging.basicConfig(
@@ -38,6 +40,125 @@ POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "therapy_password")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 GEMINI_API_URL = os.getenv("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta/models")
+
+
+def get_pg_connection():
+    """
+    Create and return a PostgreSQL connection.
+    """
+    return psycopg2.connect(
+        host=POSTGRES_HOST,
+        port=POSTGRES_PORT,
+        dbname=POSTGRES_DB,
+        user=POSTGRES_USER,
+        password=POSTGRES_PASSWORD,
+    )
+
+
+def init_db() -> None:
+    """
+    Create basic tables if they don't exist.
+    - sessions: one row per logical session_id
+    - utterances: analyzed utterances linked to a session
+    """
+    conn = get_pg_connection()
+    conn.autocommit = True
+    cur = conn.cursor()
+
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sessions (
+            id SERIAL PRIMARY KEY,
+            session_id VARCHAR(128) UNIQUE NOT NULL
+        );
+        """
+    )
+
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS utterances (
+            id SERIAL PRIMARY KEY,
+            session_id INTEGER REFERENCES sessions(id) ON DELETE CASCADE,
+            speaker_original VARCHAR(64),
+            role VARCHAR(16),
+            text TEXT,
+            topic VARCHAR(64),
+            emotion VARCHAR(64)
+        );
+        """
+    )
+
+    conn.close()
+    logger.info("Database initialized (sessions, utterances).")
+
+
+def save_analysis_to_db(session_id_str: str | None, analysis: Dict[str, Any]) -> None:
+    """
+    Save the analyzed utterances into Postgres for a given session.
+    """
+    if not session_id_str:
+        logger.warning("No session_id provided, skipping DB save.")
+        return
+
+    conn = get_pg_connection()
+    conn.autocommit = True
+    cur = conn.cursor()
+
+    # Insert session row if not exists
+    cur.execute(
+        """
+        INSERT INTO sessions (session_id)
+        VALUES (%s)
+        ON CONFLICT (session_id) DO NOTHING
+        """,
+        (session_id_str,),
+    )
+
+    # Get session primary key
+    cur.execute(
+        "SELECT id FROM sessions WHERE session_id = %s",
+        (session_id_str,),
+    )
+    row = cur.fetchone()
+    if not row:
+        logger.error("Failed to fetch session row for session_id=%s", session_id_str)
+        conn.close()
+        return
+
+    session_pk = row[0]
+
+    utterances = analysis.get("utterances", []) or []
+    inserted_count = 0
+
+    for u in utterances:
+        cur.execute(
+            """
+            INSERT INTO utterances (
+                session_id,
+                speaker_original,
+                role,
+                text,
+                topic,
+                emotion
+            ) VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (
+                session_pk,
+                u.get("speaker"),
+                u.get("role"),
+                u.get("text"),
+                u.get("topic"),
+                u.get("emotion"),
+            ),
+        )
+        inserted_count += 1
+
+    conn.close()
+    logger.info(
+        "Saved analysis to DB: session_id=%s, utterances_inserted=%d",
+        session_id_str,
+        inserted_count,
+    )
 
 
 def get_redis_client() -> redis.Redis:
@@ -201,6 +322,12 @@ def process_transcript_message(message: Dict[str, Any]) -> None:
             u.get("text"),
         )
 
+    # Persist analysis to Postgres
+    try:
+        save_analysis_to_db(session_id, analysis)
+    except Exception:
+        logger.exception("Failed to save analysis to Postgres.")
+
 
 def on_message(ch, method, properties, body: bytes) -> None:
     logger.info("Received message from queue '%s'", TRANSCRIPT_READY_QUEUE)
@@ -265,9 +392,11 @@ def start_consumer() -> None:
 
 
 if __name__ == "__main__":
-    logger.info("Starting analysis_service consumer process (Redis + Gemini)")
+    logger.info("Starting analysis_service consumer process (Redis + Gemini + Postgres).")
     try:
+        init_db()
         start_consumer()
     except Exception:
         logger.exception("Fatal error in analysis_service. Exiting.")
         sys.exit(1)
+
