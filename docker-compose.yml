@@ -38,6 +38,7 @@ services:
     depends_on:
       - rabbitmq
       - minio
+    restart: on-failure
     environment:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: "5672"
@@ -52,6 +53,9 @@ services:
     depends_on:
       - rabbitmq
       - minio
+
+    restart: on-failure 
+
     environment:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: "5672"
