@@ -172,12 +172,12 @@ def get_redis_client() -> redis.Redis:
 
 def build_cache_key(session_id: str | None, utterances: List[Dict[str, Any]]) -> str:
     payload = {
-        "session_id": session_id,
         "utterances": utterances,
     }
     raw = json.dumps(payload, sort_keys=True)
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     return f"analysis:{digest}"
+
 
 
 def call_llm_analysis(utterances: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -254,7 +254,20 @@ def call_llm_analysis(utterances: List[Dict[str, Any]]) -> Dict[str, Any]:
             raise ValueError("No candidates returned from Gemini API")
 
         content_text = candidates[0]["content"]["parts"][0]["text"]
-        analysis = json.loads(content_text)
+        raw_text = content_text.strip()
+
+        # handles cases where Gemini wraps JSON in ```json ... ``` fences
+        if raw_text.startswith("```"):
+            lines = raw_text.splitlines()
+            # remove first line if it starts with ``` (or ```json)
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            # remove last line if it is just ```
+            if lines and lines[-1].strip().startswith("```"):
+                lines = lines[:-1]
+            raw_text = "\n".join(lines).strip()
+
+        analysis = json.loads(raw_text)
     except Exception as e:
         logger.error("Failed to parse JSON from Gemini response: %s", data)
         raise RuntimeError(f"Error parsing Gemini response: {e}") from e
@@ -399,4 +412,3 @@ if __name__ == "__main__":
     except Exception:
         logger.exception("Fatal error in analysis_service. Exiting.")
         sys.exit(1)
-
