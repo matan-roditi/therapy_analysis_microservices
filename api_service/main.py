@@ -1,6 +1,6 @@
 import os
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Optional
 import psycopg2
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
@@ -95,10 +95,6 @@ def fetch_all_video_ids() -> List[str]:
 def fetch_video_analysis(video_id: str) -> VideoAnalysisResponse:
     """
     Fetch full analysis for a given video_id (session_id) from the DB.
-    TODO:
-      - Resolve numeric session PK from sessions table.
-      - Fetch all utterances from utterances table for that session.
-      - Infer therapist_speaker / patient_speaker from roles if needed.
     """
     logger.info("Fetching analysis for video_id=%s", video_id)
 
