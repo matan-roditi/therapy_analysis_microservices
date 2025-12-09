@@ -114,6 +114,19 @@ services:
       GEMINI_MODEL: gemini-2.5-flash
       GEMINI_API_URL: ${GEMINI_API_URL}
 
+  api_service:
+    build: ./api_service
+    container_name: api_service
+    depends_on:
+      - postgres
+    environment:
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=therapy_analysis
+      - POSTGRES_USER=therapy
+      - POSTGRES_PASSWORD=therapy_password
+    ports:
+      - "8000:8000"
 
 volumes:
   minio-data:
