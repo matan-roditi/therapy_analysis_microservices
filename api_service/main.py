@@ -60,16 +60,36 @@ app = FastAPI(title="Therapy Analysis API")
 
 def fetch_all_video_ids() -> List[str]:
     """
-    Fetch all logical video IDs (session_id) from the DB.
-
-    TODO: Implement SELECT from sessions table and return list of session_id.
+    Fetch all logical video IDs (session_id) from the database.
     """
-    conn = get_pg_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT session_id FROM sessions ORDER BY id;")
-    rows = cur.fetchall()
-    conn.close()
-    return [r[0] for r in rows]
+    logger.info("Fetching all video IDs from the sessions table...")
+    conn = None
+    cur = None
+
+    try:
+        conn = get_pg_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT session_id FROM sessions ORDER BY id;")
+        rows = cur.fetchall()
+        video_ids = [row[0] for row in rows]
+        logger.info("Fetched %d video IDs.", len(video_ids))
+        return video_ids
+
+    except Exception:
+        logger.exception("Failed to fetch video IDs from Postgres.")
+        raise HTTPException(status_code=500, detail="Failed to fetch video list")
+
+    finally:
+        if cur:
+            try:
+                cur.close()
+            except Exception:
+                pass
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def fetch_video_analysis(video_id: str) -> VideoAnalysisResponse:
