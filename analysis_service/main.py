@@ -179,7 +179,6 @@ def build_cache_key(session_id: str | None, utterances: List[Dict[str, Any]]) ->
     return f"analysis:{digest}"
 
 
-
 def call_llm_analysis(utterances: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Call the LLM API to analyze the conversation:
