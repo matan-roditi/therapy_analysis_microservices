@@ -41,6 +41,58 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 GEMINI_API_URL = os.getenv("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta/models")
 
+# --- Predefined labels ---
+# The LLM must pick from these lists so labels can be aggregated across
+# utterances and sessions (e.g. "which topics make the patient feel bad").
+TOPICS = [
+    "mother",
+    "father",
+    "siblings",
+    "children",
+    "family",
+    "romantic relationship",
+    "friendships",
+    "work",
+    "studies",
+    "finances",
+    "physical health",
+    "mental health",
+    "self esteem",
+    "childhood",
+    "trauma",
+    "loss and grief",
+    "substance use",
+    "sleep",
+    "future and goals",
+    "therapy process",
+    "daily life",
+    "other",
+]
+DEFAULT_TOPIC = "other"
+
+EMOTIONS = [
+    "happy",
+    "hopeful",
+    "relieved",
+    "grateful",
+    "calm",
+    "neutral",
+    "confused",
+    "sad",
+    "lonely",
+    "anxious",
+    "fearful",
+    "angry",
+    "frustrated",
+    "guilty",
+    "ashamed",
+]
+DEFAULT_EMOTION = "neutral"
+
+# Bump this whenever the prompt or the label lists change, so old cached
+# analyses (made with a different prompt) are not reused.
+PROMPT_VERSION = "v2-fixed-labels"
+
 
 def get_pg_connection():
     """
@@ -172,6 +224,7 @@ def get_redis_client() -> redis.Redis:
 
 def build_cache_key(session_id: str | None, utterances: List[Dict[str, Any]]) -> str:
     payload = {
+        "prompt_version": PROMPT_VERSION,
         "utterances": utterances,
     }
     raw = json.dumps(payload, sort_keys=True)
@@ -202,11 +255,11 @@ def call_llm_analysis(utterances: List[Dict[str, Any]]) -> Dict[str, Any]:
         "Your tasks:\n"
         "1. Decide which speaker is the therapist and which is the patient.\n"
         "2. For each utterance, assign:\n"
-        "   - topic: a short label (1–3 words) that captures the main subject of the utterance. "
-        "     Examples: 'mother', 'exams', 'relationship problems', 'work stress', 'self esteem'.\n"
-        "   - emotion: a short label (1–2 words) that captures the main emotional tone. "
-        "     Examples: 'happy', 'sad', 'anxious', 'angry', 'guilty', 'relieved', 'frustrated'.\n"
-        "You may choose any reasonable topic and emotion words yourself, as long as they are concise and meaningful.\n"
+        "   - topic: the main subject of the utterance. It MUST be exactly one of: "
+        f"{', '.join(TOPICS)}. Use '{DEFAULT_TOPIC}' if none fits.\n"
+        "   - emotion: the main emotional tone of the utterance. It MUST be exactly one of: "
+        f"{', '.join(EMOTIONS)}. Use '{DEFAULT_EMOTION}' if no clear emotion is expressed.\n"
+        "Do not invent new topic or emotion labels; copy them exactly as written above (lowercase).\n"
         "Return ONLY valid JSON in this exact schema:\n"
         "{\n"
         '  \"therapist_speaker\": \"A or B\",\n'
@@ -280,6 +333,36 @@ def call_llm_analysis(utterances: List[Dict[str, Any]]) -> Dict[str, Any]:
     return analysis
 
 
+def normalize_labels(analysis: Dict[str, Any]) -> None:
+    """
+    Make sure every utterance's topic/emotion is one of the predefined labels.
+    The LLM usually follows the prompt, but anything outside the lists is
+    replaced with the default label so it doesn't break aggregation.
+    """
+    topics = set(TOPICS)
+    emotions = set(EMOTIONS)
+    fixed_count = 0
+
+    for u in analysis.get("utterances", []) or []:
+        topic = str(u.get("topic") or "").strip().lower()
+        emotion = str(u.get("emotion") or "").strip().lower()
+
+        if topic not in topics:
+            logger.warning("Unknown topic label '%s', replacing with '%s'", u.get("topic"), DEFAULT_TOPIC)
+            topic = DEFAULT_TOPIC
+            fixed_count += 1
+        if emotion not in emotions:
+            logger.warning("Unknown emotion label '%s', replacing with '%s'", u.get("emotion"), DEFAULT_EMOTION)
+            emotion = DEFAULT_EMOTION
+            fixed_count += 1
+
+        u["topic"] = topic
+        u["emotion"] = emotion
+
+    if fixed_count:
+        logger.info("Normalized %d out-of-list labels.", fixed_count)
+
+
 def process_transcript_message(message: Dict[str, Any]) -> None:
     """
     Uses Redis cache + LLM to analyze the transcript
@@ -311,6 +394,7 @@ def process_transcript_message(message: Dict[str, Any]) -> None:
     else:
         logger.info("Cache miss for key=%s, calling LLM...", cache_key)
         analysis = call_llm_analysis(utterances)
+        normalize_labels(analysis)
         r.set(cache_key, json.dumps(analysis), ex=60 * 60 * 24)  # 24 hours
         logger.info("Stored analysis in Redis under key=%s", cache_key)
 
