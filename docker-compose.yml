@@ -11,7 +11,7 @@ services:
       RABBITMQ_DEFAULT_PASS: guest
 
   minio:
-    image: minio/minio
+    image: pgsty/minio
     command: server /data --console-address ":9001"
     ports:
       # S3 API port
