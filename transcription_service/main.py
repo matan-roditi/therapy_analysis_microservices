@@ -6,6 +6,8 @@ import pika
 import requests
 import json
 import time
+import threading
+import functools
 
 # --- Logging setup ---
 logging.basicConfig(level=logging.INFO)
@@ -211,6 +213,81 @@ def publish_transcript_ready_event(
     connection.close()
 
 
+def process_audio_message(body: bytes) -> None:
+    """
+    Full transcription flow for one audio_ready message.
+    Raises on any failure so the caller can NACK the message.
+    """
+    text = body.decode("utf-8", errors="replace")
+    logger.info(f"Received message: {text}")
+
+    payload = json.loads(text)
+
+    bucket = payload["bucket"]
+    object_name = payload["object_name"]
+    session_id = payload.get("session_id")
+
+    logger.info(f"Processing audio: bucket={bucket}, object_name={object_name}")
+    local_path = download_audio_from_minio(bucket, object_name)
+    logger.info(f"Downloaded audio to: {local_path}")
+
+    upload_url = assemblyai_upload_file(local_path)
+    logger.info(f"Uploaded audio to AssemblyAI. upload_url={upload_url}")
+
+    transcript_id = assemblyai_start_transcription(upload_url)
+    logger.info(f"Transcription started. ID={transcript_id}")
+
+    transcript_data = assemblyai_wait_for_transcript(transcript_id)
+
+    full_text = transcript_data.get("text")
+    logger.info(f"Transcription text: {full_text}")
+
+    utterances = transcript_data.get("utterances") or []
+    for utt in utterances:
+        speaker = utt.get("speaker")
+        segment = utt.get("text")
+        logger.info(f"[Speaker {speaker}] {segment}")
+
+    # if publishing fails, the exception goes up and the message is NACKed
+    publish_transcript_ready_event(
+        session_id=session_id,
+        transcript_id=transcript_id,
+        utterances=utterances,
+    )
+
+
+def ack_message(ch, delivery_tag: int) -> None:
+    if ch.is_open:
+        ch.basic_ack(delivery_tag=delivery_tag)
+        logger.info("Message processed and ACKed.")
+    else:
+        logger.warning("Channel closed, could not ACK message (it will be redelivered).")
+
+
+def nack_message(ch, delivery_tag: int) -> None:
+    if ch.is_open:
+        ch.basic_nack(delivery_tag=delivery_tag, requeue=False)
+        logger.info("Message NACKed (not requeued).")
+    else:
+        logger.warning("Channel closed, could not NACK message (it will be redelivered).")
+
+
+def handle_message_in_thread(connection, ch, delivery_tag: int, body: bytes) -> None:
+    """
+    Runs the slow transcription work in a worker thread, so the main thread
+    keeps sending heartbeats to RabbitMQ. pika is not thread-safe, so the
+    ACK/NACK is scheduled back on the connection's thread.
+    """
+    try:
+        process_audio_message(body)
+        callback = functools.partial(ack_message, ch, delivery_tag)
+    except Exception:
+        logger.exception("Error while processing audio message. NACKing.")
+        callback = functools.partial(nack_message, ch, delivery_tag)
+
+    connection.add_callback_threadsafe(callback)
+
+
 def main():
     # Create connection to RabbitMQ
     credentials = pika.PlainCredentials(RABBITMQ_USER, RABBITMQ_PASSWORD)
@@ -225,50 +302,19 @@ def main():
     # Make sure the queue exists
     channel.queue_declare(queue=AUDIO_READY_QUEUE, durable=True)
 
+    # Process one message at a time
+    channel.basic_qos(prefetch_count=1)
+
     logger.info(f"Connected to RabbitMQ at {RABBITMQ_HOST}:{RABBITMQ_PORT}")
     logger.info(f"Waiting for messages on queue '{AUDIO_READY_QUEUE}'...")
 
     def on_audio_ready(ch, method, properties, body: bytes):
-        text = body.decode("utf-8", errors="replace")
-        logger.info(f"Received message: {text}")
-
-        payload = json.loads(text)
-
-        bucket = payload["bucket"]
-        object_name = payload["object_name"]
-        session_id = payload.get("session_id")
-
-        logger.info(f"Processing audio: bucket={bucket}, object_name={object_name}")
-        local_path = download_audio_from_minio(bucket, object_name)
-        logger.info(f"Downloaded audio to: {local_path}")
-
-        upload_url = assemblyai_upload_file(local_path)
-        logger.info(f"Uploaded audio to AssemblyAI. upload_url={upload_url}")
-
-        transcript_id = assemblyai_start_transcription(upload_url)
-        logger.info(f"Transcription started. ID={transcript_id}")
-
-        transcript_data = assemblyai_wait_for_transcript(transcript_id)
-
-        full_text = transcript_data.get("text")
-        logger.info(f"Transcription text: {full_text}")
-
-        utterances = transcript_data.get("utterances") or []
-        for utt in utterances:
-            speaker = utt.get("speaker")
-            segment = utt.get("text")
-            logger.info(f"[Speaker {speaker}] {segment}")
-
-        try:
-            publish_transcript_ready_event(
-                session_id=session_id,
-                transcript_id=transcript_id,
-                utterances=utterances,
-            )
-        except Exception:
-            logger.exception("Failed to publish transcript_ready event")
-
-        ch.basic_ack(delivery_tag=method.delivery_tag)
+        worker = threading.Thread(
+            target=handle_message_in_thread,
+            args=(connection, ch, method.delivery_tag, body),
+            daemon=True,
+        )
+        worker.start()
 
     channel.basic_consume(
         queue=AUDIO_READY_QUEUE,
