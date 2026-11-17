@@ -1,4 +1,3 @@
-import io
 import os
 from uuid import uuid4
 from fastapi import FastAPI, UploadFile, File, HTTPException
@@ -94,23 +93,22 @@ def on_startup() -> None:
 
 
 @app.post("/upload")
-async def upload_video(file: UploadFile = File(...)):
+def upload_video(file: UploadFile = File(...)):
     if not file.content_type or not file.content_type.startswith("video/"):
         raise HTTPException(status_code=400, detail="File must be a video")
     # Generate a unique session ID and object name
     session_id = str(uuid4())
     object_name = f"{session_id}_{file.filename}"
-    # read file data into memory
-    data = await file.read()
-    file_size = len(data)
-    data_stream = io.BytesIO(data)
+    file_size = file.size
 
     try:
+        # stream the file to MinIO in 10MB parts instead of loading it into memory
         minio_client.put_object(
             bucket_name=VIDEOS_BUCKET,
             object_name=object_name,
-            data=data_stream,
-            length=file_size,
+            data=file.file,
+            length=-1,
+            part_size=10 * 1024 * 1024,
             content_type=file.content_type,
         )
         logger.info(
