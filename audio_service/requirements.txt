@@ -1,6 +1,3 @@
-fastapi
-uvicorn[standard]
 minio
-pydantic
 pika
-python-multipart
+ddtrace
